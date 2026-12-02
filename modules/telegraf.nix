@@ -29,6 +29,39 @@ let
     in
     if hasInfix ":" host then "[${host}]" else host;
 
+  # Every input carries a `service_name` tag that names the service it
+  # describes. The key uses an underscore, not the OpenTelemetry key
+  # `service.name`, on purpose:
+  # - Telegraf adds the `tags` table of an input to each metric of that input.
+  #   https://github.com/influxdata/telegraf/blob/master/docs/CONFIGURATION.md#input-plugins
+  # - The influxdb receiver moves a tag whose key is an OpenTelemetry resource
+  #   attribute (like `service.name`) to the resource. Other tags stay data
+  #   point attributes.
+  #   https://github.com/influxdata/influxdb-observability/blob/main/influx2otel/metrics.go
+  # - The prometheus exporter turns the resource `service.name` into the
+  #   `job` label. Prometheus renames that label to `exported_job`, because
+  #   the scrape sets its own `job`. A data point attribute becomes a label
+  #   with the same name.
+  #   https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/exporter/prometheusexporter/README.md
+  # So `service_name` arrives in Prometheus as the label `service_name`. This
+  # is the same label name that Loki uses for the `service.name` of logs.
+  serviceTagKey = "service_name";
+
+  # Value of the service tag for inputs that read host state (kernel,
+  # hardware, all processes) and do not query a service.
+  hostServiceName = "system";
+
+  # Tag one telegraf input with the service it describes. The value uses the
+  # systemd unit name without `.service`, like `service.name` of the logs.
+  # An input is an attribute set (`[inputs.<name>]`) or a list of attribute
+  # sets (`[[inputs.<name>]]`).
+  withServiceName =
+    serviceName: input:
+    let
+      tagInstance = instance: recursiveUpdate instance { tags.${serviceTagKey} = mkDefault serviceName; };
+    in
+    if isList input then map tagInstance input else tagInstance input;
+
 in
 {
   options = {
@@ -120,7 +153,7 @@ in
           enable = mkDefault true;
           extraConfig = {
             # https://github.com/influxdata/telegraf/tree/master/plugins/inputs < all them plugins
-            inputs = {
+            inputs = mapAttrs (_: withServiceName hostServiceName) {
 
               # todo : put this in under `metrics.exporters.*`
               cpu = { };
@@ -143,13 +176,15 @@ in
       # process statistics metrics collection
       # --------------------------------------
       (mkIf (cfg.inputs.procstat.pattern != null) {
-        services.telegraf.extraConfig.inputs.procstat.pattern = cfg.inputs.procstat.pattern;
+        services.telegraf.extraConfig.inputs.procstat = withServiceName hostServiceName {
+          inherit (cfg.inputs.procstat) pattern;
+        };
       })
 
       # zfs metrics collection
       # -----------------------
       (mkIf (cfg.autowire.zfs.enable && config.boot.zfs.enabled) {
-        services.telegraf.extraConfig.inputs.zfs = {
+        services.telegraf.extraConfig.inputs.zfs = withServiceName hostServiceName {
           poolMetrics = mkDefault true;
           datasetMetrics = mkDefault true;
         };
@@ -157,7 +192,7 @@ in
       # docker metrics collection
       # --------------------------
       (mkIf (cfg.autowire.docker.enable && config.virtualisation.docker.enable) {
-        services.telegraf.extraConfig.inputs.docker = { };
+        services.telegraf.extraConfig.inputs.docker = withServiceName "docker" { };
         users.users.telegraf.extraGroups = [ "docker" ];
       })
 
@@ -170,7 +205,7 @@ in
           && config.virtualisation.podman.dockerSocket.enable
         )
         {
-          services.telegraf.extraConfig.inputs.docker = {
+          services.telegraf.extraConfig.inputs.docker = withServiceName "podman" {
             endpoint = "unix:///run/podman/podman.sock";
           };
           users.users.telegraf.extraGroups = [ "podman" ];
@@ -182,9 +217,11 @@ in
       (mkIf
         (cfg.autowire.nginx.enable && config.services.nginx.enable && config.services.nginx.statusPage)
         {
-          services.telegraf.extraConfig.inputs.nginx.urls = [
-            "http://127.0.0.1:${toString config.services.nginx.defaultHTTPListenPort}/nginx_status"
-          ];
+          services.telegraf.extraConfig.inputs.nginx = withServiceName "nginx" {
+            urls = [
+              "http://127.0.0.1:${toString config.services.nginx.defaultHTTPListenPort}/nginx_status"
+            ];
+          };
         }
       )
 
@@ -228,19 +265,23 @@ in
           # it group-writable so the telegraf user can connect through it.
           users.users.telegraf.extraGroups = [ "memcached" ];
           systemd.services.memcached.serviceConfig.UMask = mkDefault "0007";
-          services.telegraf.extraConfig.inputs.memcached.unix_sockets = [ "/run/memcached/memcached.sock" ];
+          services.telegraf.extraConfig.inputs.memcached = withServiceName "memcached" {
+            unix_sockets = [ "/run/memcached/memcached.sock" ];
+          };
         })
         (mkIf (!config.services.memcached.enableUnixSocket) {
-          services.telegraf.extraConfig.inputs.memcached.servers = [
-            "${reachableHost config.services.memcached.listen}:${toString config.services.memcached.port}"
-          ];
+          services.telegraf.extraConfig.inputs.memcached = withServiceName "memcached" {
+            servers = [
+              "${reachableHost config.services.memcached.listen}:${toString config.services.memcached.port}"
+            ];
+          };
         })
       ]))
 
       # elasticsearch metrics collection
       # ---------------------------------
       (mkIf (cfg.autowire.elasticsearch.enable && config.services.elasticsearch.enable) {
-        services.telegraf.extraConfig.inputs.elasticsearch = {
+        services.telegraf.extraConfig.inputs.elasticsearch = withServiceName "elasticsearch" {
           servers = [
             "http://${reachableHost config.services.elasticsearch.listenAddress}:${toString config.services.elasticsearch.port}"
           ];
@@ -262,22 +303,26 @@ in
               };
             }
           ];
-          services.telegraf.extraConfig.inputs.mysql.servers = [ "telegraf@unix(${socket})/" ];
+          services.telegraf.extraConfig.inputs.mysql = withServiceName "mysql" {
+            servers = [ "telegraf@unix(${socket})/" ];
+          };
         }
       )
 
       # mongodb metrics collection
       # ---------------------------
       (mkIf (cfg.autowire.mongodb.enable && config.services.mongodb.enable) {
-        services.telegraf.extraConfig.inputs.mongodb.servers = [
-          "mongodb://${reachableHost config.services.mongodb.bind_ip}:${toString config.telemetry.ports.mongodb}/?connect=direct"
-        ];
+        services.telegraf.extraConfig.inputs.mongodb = withServiceName "mongodb" {
+          servers = [
+            "mongodb://${reachableHost config.services.mongodb.bind_ip}:${toString config.telemetry.ports.mongodb}/?connect=direct"
+          ];
+        };
       })
 
       # rabbitmq metrics collection
       # ----------------------------
       (mkIf (cfg.autowire.rabbitmq.enable && config.services.rabbitmq.managementPlugin.enable) {
-        services.telegraf.extraConfig.inputs.rabbitmq = {
+        services.telegraf.extraConfig.inputs.rabbitmq = withServiceName "rabbitmq" {
           # the management plugin binds to `listenAddress`, see upstream `management.tcp.ip`
           url = "http://${reachableHost config.services.rabbitmq.listenAddress}:${toString config.services.rabbitmq.managementPlugin.port}";
           # upstream NixOS has no credential options; guest/guest is rabbitmq's built-in user and telegraf's default for this input
@@ -297,8 +342,10 @@ in
 
       # smart disk health metrics collection
       # -------------------------------------
+      # smartctl reads the disks directly and does not query smartd, so the
+      # metrics describe host hardware.
       (mkIf (cfg.autowire.smartd.enable && config.services.smartd.enable) {
-        services.telegraf.extraConfig.inputs.smart = {
+        services.telegraf.extraConfig.inputs.smart = withServiceName hostServiceName {
           use_sudo = mkDefault true;
           path_smartctl = mkDefault "${pkgs.smartmontools}/sbin/smartctl";
         };
@@ -320,7 +367,7 @@ in
       # nvidia gpu metrics collection
       # ------------------------------
       (mkIf (cfg.autowire.nvidia.enable && config.hardware.nvidia.enabled) {
-        services.telegraf.extraConfig.inputs.nvidia_smi = {
+        services.telegraf.extraConfig.inputs.nvidia_smi = withServiceName hostServiceName {
           bin_path = mkDefault "${config.hardware.nvidia.package.bin}/bin/nvidia-smi";
         };
       })
@@ -328,7 +375,7 @@ in
       # fail2ban jail metrics collection
       # ---------------------------------
       (mkIf (cfg.autowire.fail2ban.enable && config.services.fail2ban.enable) {
-        services.telegraf.extraConfig.inputs.fail2ban = {
+        services.telegraf.extraConfig.inputs.fail2ban = withServiceName "fail2ban" {
           use_sudo = mkDefault true;
         };
         systemd.services.telegraf.path = [
@@ -355,14 +402,14 @@ in
       # chrony time sync metrics collection
       # ------------------------------------
       (mkIf (cfg.autowire.chrony.enable && config.services.chrony.enable) {
-        services.telegraf.extraConfig.inputs.chrony = { };
+        services.telegraf.extraConfig.inputs.chrony = withServiceName "chronyd" { };
         users.users.telegraf.extraGroups = [ "chrony" ];
       })
 
       # ntp peer metrics collection
       # ----------------------------
       (mkIf (cfg.autowire.ntp.enable && config.services.ntp.enable) {
-        services.telegraf.extraConfig.inputs.ntpq = { };
+        services.telegraf.extraConfig.inputs.ntpq = withServiceName "ntpd" { };
         systemd.services.telegraf.path = [ pkgs.ntp ];
       })
 
@@ -380,13 +427,13 @@ in
       # wireless link metrics collection
       # ---------------------------------
       (mkIf (cfg.autowire.wireless.enable && config.networking.wireless.enable) {
-        services.telegraf.extraConfig.inputs.wireless = { };
+        services.telegraf.extraConfig.inputs.wireless = withServiceName hostServiceName { };
       })
 
       # prometheus server metrics collection
       # -------------------------------------
       (mkIf (cfg.autowire.prometheus.enable && config.services.prometheus.enable) {
-        services.telegraf.extraConfig.inputs.prometheus = {
+        services.telegraf.extraConfig.inputs.prometheus = withServiceName "prometheus" {
           urls = [
             "http://${reachableHost config.services.prometheus.listenAddress}:${toString config.services.prometheus.port}/metrics"
           ];
@@ -421,7 +468,7 @@ in
       # libvirt metrics collection
       # ---------------------------
       (mkIf (cfg.autowire.libvirt.enable && config.virtualisation.libvirtd.enable) {
-        services.telegraf.extraConfig.inputs.libvirt = {
+        services.telegraf.extraConfig.inputs.libvirt = withServiceName "libvirtd" {
           libvirt_uri = "qemu:///system";
         };
         users.users.telegraf.extraGroups = [ "libvirtd" ];

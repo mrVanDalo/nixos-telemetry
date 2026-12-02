@@ -1,5 +1,6 @@
 # Goal:
-# exercise metrics pipeline end-to-end, and assert host_name label is set
+# exercise metrics pipeline end-to-end, and assert the host_name and
+# service_name labels are set
 { self, ... }:
 
 {

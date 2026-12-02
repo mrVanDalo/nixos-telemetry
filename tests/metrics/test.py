@@ -75,4 +75,27 @@ machine.wait_until_succeeds(
     timeout=120,
 )
 print("Metrics pipeline verified: telegraf/netdata -> otel -> prometheus")
+
+# ── telegraf metrics carry the service_name label ─────────────────────
+# telegraf tags every input with `service_name`. The influxdb receiver keeps
+# that tag as a data point attribute, so the prometheus exporter emits it as
+# the `service_name` label. The prometheus input (autowired because
+# prometheus is enabled) scrapes the Go runtime metrics of the prometheus
+# server; they must be filterable by the prometheus service.
+machine.wait_until_succeeds(
+    """curl -sf -G http://127.0.0.1:9090/api/v1/query \
+        --data-urlencode 'query=go_gc_heap_allocs_bytes_total{service_name="prometheus"}' \
+        | grep -qv '"result":\\[\\]'""",
+    timeout=120,
+)
+print("service_name label verified: go_gc_heap_allocs_bytes_total{service_name=\"prometheus\"}")
+
+# host inputs (cpu, mem, ...) carry the shared value `system`
+machine.wait_until_succeeds(
+    """curl -sf -G http://127.0.0.1:9090/api/v1/query \
+        --data-urlencode 'query=cpu_usage_idle{service_name="system"}' \
+        | grep -qv '"result":\\[\\]'""",
+    timeout=120,
+)
+print("service_name label verified: cpu_usage_idle{service_name=\"system\"}")
 print("Metrics test passed!")

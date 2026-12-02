@@ -244,3 +244,41 @@ Here are labels, which we try to always set.
 
 _host_name:_ The host name. Set on metrics (via the OpenTelemetry collector
 `metricstransform` processor) and on logs (via alloy journal relabel).
+
+_service_name:_ The service that the data describes. On logs, the OpenTelemetry
+collector sets `service.name` from the systemd unit, and Loki shows it as
+`service_name`. On metrics, each Telegraf input carries the tag `service_name`
+with the same value, for example `prometheus`, `nginx` or `chronyd`. Inputs that
+read host state (`cpu`, `mem`, `disk`, `zfs`, `smart` and similar) use the value
+`system`. Query the Go runtime metrics of the Prometheus server with
+`go_gc_heap_allocs_bytes_total{service_name="prometheus"}`.
+
+The tag key is `service_name`, not `service.name`. The
+[InfluxDB receiver](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/influxdbreceiver)
+moves a tag with an OpenTelemetry resource key, like `service.name`, to the
+resource. The
+[Prometheus exporter](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/prometheusexporter)
+then turns it into the `job` label, which collides with the `job` label of the
+scrape. A plain tag stays a data point attribute and arrives as the
+`service_name` label.
+
+The module sets the tag with `mkDefault`. Override it like this:
+
+```nix
+services.telegraf.extraConfig.inputs.prometheus.tags.service_name = "metrics-store";
+```
+
+The module does not tag inputs that you add yourself. Add the tag to each input,
+in the attribute set form or in the list form:
+
+```nix
+services.telegraf.extraConfig.inputs.ping = [
+  {
+    urls = [ "192.0.2.1" ];
+    tags.service_name = "ping";
+  }
+];
+```
+
+If a scraped metric already has a `service_name` label, Telegraf keeps that
+value and does not apply the tag of the input.
