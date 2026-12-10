@@ -51,6 +51,14 @@ in
         package = mkDefault pkgs.opentelemetry-collector-contrib;
       };
 
+      # cloud-init sets the host name at boot. Start the collector after it,
+      # so `resourcedetection/system` reads the final host name at its first
+      # detection. This is ordering only: the collector also starts when
+      # cloud-init fails.
+      systemd.services.opentelemetry-collector.after = mkIf config.services.cloud-init.enable [
+        "cloud-init.service"
+      ];
+
       # some handy scripts
       # todo : use a nice yaml viewer here
       environment.systemPackages = [
@@ -73,6 +81,12 @@ in
             detectors = [ "system" ];
             override = false;
             system.hostname_sources = [ "os" ];
+            # The processor reads the host name of the running system, not
+            # `networking.hostName`. That option is empty when a tool like
+            # cloud-init sets the host name at boot. Such a tool can set the
+            # host name after the collector starts. Thus the processor reads
+            # the host name again at this interval.
+            refresh_interval = mkDefault "1m";
           };
 
           # copy the systemd `unit` log attribute (set by alloy's relabel rules)
@@ -105,20 +119,23 @@ in
             keys = [ "service.name" ];
           };
 
-          metricstransform.transforms = [
-            {
-              include = ".*";
-              match_type = "regexp";
-              action = "update";
-              operations = [
-                {
-                  action = "add_label";
-                  new_label = "host_name";
-                  new_value = config.networking.hostName;
-                }
-              ];
-            }
-          ];
+          # Copy the resource attribute `host.name` to the data point
+          # attribute `host_name`. The prometheus exporter turns data point
+          # attributes into labels, but not resource attributes.
+          # A data point that already carries `host_name` keeps it, and
+          # `resourcedetection/system` keeps an existing `host.name`. Thus
+          # forwarded metrics keep the host name of their origin.
+          # https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/processor/transformprocessor/README.md
+          "transform/host_name" = {
+            metric_statements = [
+              {
+                context = "datapoint";
+                statements = [
+                  ''set(attributes["host_name"], resource.attributes["host.name"]) where attributes["host_name"] == nil''
+                ];
+              }
+            ];
+          };
         };
       };
     })
@@ -132,8 +149,8 @@ in
       {
         services.opentelemetry-collector.settings = {
           service.pipelines.metrics.processors = [
-            "metricstransform"
             "resourcedetection/system"
+            "transform/host_name"
           ];
         };
       }

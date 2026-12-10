@@ -9,5 +9,6 @@
     ./forward-local
     ./grafana-secrets
     ./collector-guard
+    ./runtime-host-name
   ];
 }

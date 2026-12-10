@@ -65,9 +65,10 @@ machine.wait_until_succeeds(
 print("systemd exporter metrics collected by prometheus")
 
 # ── metrics flow end-to-end ───────────────────────────────────────────
-# telegraf and netdata feed the otel collector; the metricstransform
-# processor tags every series with host_name="test-host", so any collected
-# metric reaching prometheus carries that label.
+# telegraf and netdata feed the otel collector; the transform/host_name
+# processor tags every series with the host name of the running system
+# (host_name="test-host"), so any collected metric reaching prometheus
+# carries that label.
 machine.wait_until_succeeds(
     """curl -sf -G http://127.0.0.1:9090/api/v1/query \
         --data-urlencode 'query=count({host_name="test-host"})' \

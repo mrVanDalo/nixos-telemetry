@@ -34,10 +34,10 @@ print("Log forwarded source -> proxy -> sink verified (host.name=source)")
 # ── metrics: source -> proxy -> sink ──────────────────────────────────
 # only `source` has a metric source (telegraf); proxy is a pure relay and
 # sink has none, so any metric on sink must have traversed the full chain.
-# The metricstransform processor on `source` tags metrics host_name="source";
-# that label survives both hops (add_label does not overwrite an existing
-# label), so we can confirm the source directly. prometheus-internal metrics
-# (e.g. `up`) lack the label.
+# The transform/host_name processor on `source` tags metrics host_name="source";
+# that label survives both hops (the processor on `proxy` and `sink` keeps an
+# existing label), so we can confirm the source directly. prometheus-internal
+# metrics (e.g. `up`) lack the label.
 sink.wait_for_open_port(9090)
 sink.wait_until_succeeds(
     """curl -sf -G http://127.0.0.1:9090/api/v1/query \

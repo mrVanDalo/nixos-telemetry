@@ -242,8 +242,15 @@ from the example above.
 
 Here are labels, which we try to always set.
 
-_host_name:_ The host name. Set on metrics (via the OpenTelemetry collector
-`metricstransform` processor) and on logs (via alloy journal relabel).
+_host_name:_ The host name of the running system. The OpenTelemetry collector
+reads it at run time with the
+[resource detection processor](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/resourcedetectionprocessor).
+It does not use `networking.hostName`. Thus the label is correct when a tool
+like [cloud-init](https://cloud-init.io/) sets the host name at boot. The
+collector reads the host name again each minute and follows a change. On
+metrics, the collector copies the host name to the label `host_name`. On logs,
+Loki shows the resource attribute `host.name` as `host_name`. Forwarded data
+keeps the host name of its origin.
 
 _service_name:_ The service that the data describes. On logs, the OpenTelemetry
 collector sets `service.name` from the systemd unit, and Loki shows it as
