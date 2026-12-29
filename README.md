@@ -138,6 +138,209 @@ graph LR
 }
 ```
 
+## Secure the link between collectors
+
+By default the forward link sends OTLP/gRPC without encryption and without
+authentication. Each machine that reaches the receiver port can read or send
+telemetry. This default is safe only on a network that you trust. The module
+does not open the firewall port of the receiver.
+
+Use one of these two variants on every other network.
+
+### Variant 1: private network
+
+A private network such as [WireGuard](https://www.wireguard.com/),
+[Tailscale](https://tailscale.com/) or
+[Nebula](https://github.com/slackhq/nebula) encrypts the traffic and
+authenticates the machines. The collectors need no further configuration. This
+flake does not set up the private network.
+
+Bind the receiver to the address of the private network, not to `0.0.0.0`. Open
+the port only on the interface of the private network:
+
+```nix
+{
+  # machine 2, with the address 100.64.0.1 on the interface wg0
+  telemetry.enable = true;
+  telemetry.opentelemetry.receiver.endpoint = "100.64.0.1:4317";
+  networking.firewall.interfaces.wg0.allowedTCPPorts = [ 4317 ];
+}
+```
+
+The addresses `100.64.0.x` in the examples above are such private addresses.
+
+### Variant 2: mutual TLS
+
+Use mutual TLS when the collectors talk over a network that you do not trust.
+The receiver presents a server certificate. Each exporter presents a client
+certificate. The receiver accepts only client certificates that your certificate
+authority signed.
+
+```nix
+{
+  # machine 1
+  telemetry.enable = true;
+  telemetry.telegraf.enable = true;
+  telemetry.opentelemetry.exporter.endpoints.remote = {
+    endpoint = "collector.example.org:4317";
+    tls = {
+      enable = true;
+      certificateAuthorityFile = "/run/secrets/certificate-authority.pem";
+      certificateFile = "/run/secrets/client.pem";
+      keyFile = "/run/secrets/client-key.pem";
+    };
+  };
+}
+{
+  # machine 2: collector.example.org
+  telemetry.enable = true;
+  telemetry.opentelemetry.receiver = {
+    endpoint = "0.0.0.0:4317";
+    tls = {
+      enable = true;
+      certificateFile = "/run/secrets/server.pem";
+      keyFile = "/run/secrets/server-key.pem";
+      clientCertificateAuthorityFile = "/run/secrets/certificate-authority.pem";
+    };
+  };
+  networking.firewall.allowedTCPPorts = [ 4317 ];
+}
+```
+
+#### Host name in the server certificate
+
+The exporter compares the host name of its `endpoint` with the server
+certificate. The certificate must contain this exact host name as a subject
+alternative name. In the example the exporter uses `collector.example.org:4317`,
+so the certificate of machine 2 must contain `collector.example.org`. If the
+names differ, the exporter refuses the connection.
+
+An endpoint with an IP address needs a certificate that contains this IP
+address.
+
+#### What each combination does
+
+Both sides must set `tls.enable`, or both must leave it out. The table shows the
+result of each combination.
+
+<table>
+  <thead>
+    <tr>
+      <th colspan="2">Receiver</th>
+      <th colspan="2">Exporter</th>
+      <th>Connection</th>
+      <th>Note</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td>unencrypted</td>
+      <td>The receiver accepts every sender.</td>
+    </tr>
+    <tr>
+      <td></td>
+      <td></td>
+      <td>TLS</td>
+      <td></td>
+      <td>no connection</td>
+      <td></td>
+    </tr>
+    <tr>
+      <td>TLS</td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td>no connection</td>
+      <td></td>
+    </tr>
+    <tr>
+      <td>TLS</td>
+      <td></td>
+      <td>TLS</td>
+      <td></td>
+      <td>encrypted</td>
+      <td>The receiver accepts every sender.</td>
+    </tr>
+    <tr>
+      <td>TLS</td>
+      <td></td>
+      <td>TLS</td>
+      <td>certificate</td>
+      <td>encrypted</td>
+      <td>The receiver ignores the client certificate and accepts every sender.</td>
+    </tr>
+    <tr>
+      <td>TLS</td>
+      <td>client CA</td>
+      <td>TLS</td>
+      <td></td>
+      <td>no connection</td>
+      <td>The receiver rejects the exporter.</td>
+    </tr>
+    <tr>
+      <td>TLS</td>
+      <td>client CA</td>
+      <td>TLS</td>
+      <td>certificate and CA do not match</td>
+      <td>no connection</td>
+      <td>The receiver rejects the exporter.</td>
+    </tr>
+    <tr>
+      <td>TLS</td>
+      <td>client CA</td>
+      <td>TLS</td>
+      <td>certificate and CA match</td>
+      <td>encrypted</td>
+      <td>Mutual TLS: each side checks the other side.</td>
+    </tr>
+  </tbody>
+</table>
+
+The cells stand for these options:
+
+- _TLS_: `tls.enable` of this side.
+- _client CA_: `clientCertificateAuthorityFile` of the receiver.
+- _certificate_: `certificateFile` and `keyFile` of the exporter.
+
+An empty cell means that the option is not set.
+
+#### The receiver decides who can send
+
+Only `clientCertificateAuthorityFile` on the receiver limits the senders.
+Without this option the receiver encrypts the traffic, but it accepts data from
+every machine that reaches the port. A client certificate on the exporter does
+not change this: the receiver does not ask for it.
+
+Use your own certificate authority for the client certificates. The receiver
+accepts every certificate that this certificate authority signed.
+
+#### Public or private server certificate
+
+`certificateAuthorityFile` on the exporter selects the certificate authority
+that the exporter trusts for the server certificate.
+
+| `certificateAuthorityFile` of the exporter | The exporter accepts a server certificate that  |
+| ------------------------------------------ | ----------------------------------------------- |
+| set                                        | this certificate authority signed, and no other |
+| not set                                    | a certificate authority of the system signed    |
+
+Leave the option out when a public certificate authority such as
+[Let's Encrypt](https://letsencrypt.org/) signed the server certificate. The
+system already trusts the public certificate authorities. Set the option when
+your own certificate authority signed the server certificate, otherwise the
+exporter refuses the connection.
+
+A public server certificate and mutual TLS work together. The receiver presents
+the public certificate, and `clientCertificateAuthorityFile` points to your own
+certificate authority.
+
+All options are in
+[OPTIONS.md](./OPTIONS.md#telemetryopentelemetryexporterendpoints).
+
 ## Usage
 
 ### Default import
