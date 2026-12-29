@@ -341,6 +341,23 @@ certificate authority.
 All options are in
 [OPTIONS.md](./OPTIONS.md#telemetryopentelemetryexporterendpoints).
 
+#### Names in the OpenTelemetry documentation
+
+The module passes the files to the TLS settings of the OpenTelemetry Collector:
+
+| Option of this module            | Setting of the collector |
+| -------------------------------- | ------------------------ |
+| `certificateAuthorityFile`       | `ca_file`                |
+| `clientCertificateAuthorityFile` | `client_ca_file`         |
+| `certificateFile`                | `cert_file`              |
+| `keyFile`                        | `key_file`               |
+
+The OpenTelemetry website shows examples in
+[Configuring certificates](https://opentelemetry.io/docs/collector/configuration/#setting-up-certificates).
+The
+[TLS configuration reference](https://github.com/open-telemetry/opentelemetry-collector/blob/main/config/configtls/README.md)
+of the collector describes every setting and its default.
+
 ## Usage
 
 ### Default import
