@@ -180,14 +180,93 @@ Named OTLP/gRPC endpoints to ship telemetry to. Each attribute becomes a
 separate `otlp/&lt;name&gt;` exporter so the collector can fan out to one or
 more downstream collectors simultaneously.
 
-_Type:_ `attribute set of string`
+A value is either the address as a string, or an attribute set with `endpoint`
+and `tls`. The string form sends without encryption.
+
+_Type:_ `attribute set of ((submodule) or string convertible to it)`
 
 _Default:_ `{ }`
 
-_Example:_ `{
-  backup = "100.0.0.2:4317";
+_Example:_
+`{
   primary = "100.0.0.1:4317";
+  backup = {
+    endpoint = "collector.example.org:4317";
+    tls = {
+      enable = true;
+      certificateAuthorityFile = "/run/secrets/certificate-authority.pem";
+      certificateFile = "/run/secrets/client.pem";
+      keyFile = "/run/secrets/client-key.pem";
+    };
+  };
 }`
+
+_Declared by:_
+
+- [https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix](https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix)
+
+## telemetry.opentelemetry.exporter.endpoints.&lt;name&gt;.endpoint
+
+Address of the downstream collector, as `host:port`.
+
+_Type:_ `string`
+
+_Default:_ ``
+
+_Example:_ `"collector.example.org:4317"`
+
+_Declared by:_
+
+- [https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix](https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix)
+
+## telemetry.opentelemetry.exporter.endpoints.&lt;name&gt;.tls.certificateAuthorityFile
+
+Certificate authority that signed the certificate of the downstream collector,
+in PEM format. `null` uses the certificate authorities of the system.
+
+_Type:_ `null or absolute path`
+
+_Default:_ `null`
+
+_Declared by:_
+
+- [https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix](https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix)
+
+## telemetry.opentelemetry.exporter.endpoints.&lt;name&gt;.tls.certificateFile
+
+Client certificate in PEM format. Set it together with `keyFile` for mutual TLS:
+the downstream collector then checks who sends.
+
+_Type:_ `null or absolute path`
+
+_Default:_ `null`
+
+_Declared by:_
+
+- [https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix](https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix)
+
+## telemetry.opentelemetry.exporter.endpoints.&lt;name&gt;.tls.enable
+
+Whether to enable TLS for the connection to this endpoint.
+
+_Type:_ `boolean`
+
+_Default:_ `false`
+
+_Example:_ `true`
+
+_Declared by:_
+
+- [https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix](https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix)
+
+## telemetry.opentelemetry.exporter.endpoints.&lt;name&gt;.tls.keyFile
+
+Private key of the client certificate in PEM format. Keep it out of the Nix
+store.
+
+_Type:_ `null or absolute path`
+
+_Default:_ `null`
 
 _Declared by:_
 
@@ -202,6 +281,59 @@ _Type:_ `null or string`
 _Default:_ `null`
 
 _Example:_ `"0.0.0.0:4317"`
+
+_Declared by:_
+
+- [https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix](https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix)
+
+## telemetry.opentelemetry.receiver.tls.certificateFile
+
+Server certificate in PEM format. Required when TLS is enabled.
+
+_Type:_ `null or absolute path`
+
+_Default:_ `null`
+
+_Declared by:_
+
+- [https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix](https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix)
+
+## telemetry.opentelemetry.receiver.tls.clientCertificateAuthorityFile
+
+Certificate authority in PEM format. When set, the receiver uses mutual TLS: it
+accepts only collectors that present a client certificate signed by this
+certificate authority.
+
+_Type:_ `null or absolute path`
+
+_Default:_ `null`
+
+_Declared by:_
+
+- [https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix](https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix)
+
+## telemetry.opentelemetry.receiver.tls.enable
+
+Whether to enable TLS on the receiver endpoint.
+
+_Type:_ `boolean`
+
+_Default:_ `false`
+
+_Example:_ `true`
+
+_Declared by:_
+
+- [https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix](https://github.com/mrVanDalo/nixos-telemetry/tree/main/modules/opentelemetry.nix)
+
+## telemetry.opentelemetry.receiver.tls.keyFile
+
+Private key of the server certificate in PEM format. Required when TLS is
+enabled. Keep it out of the Nix store.
+
+_Type:_ `null or absolute path`
+
+_Default:_ `null`
 
 _Declared by:_
 

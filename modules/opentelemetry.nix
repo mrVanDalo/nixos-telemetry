@@ -8,6 +8,97 @@ with lib;
 with types;
 let
   cfg = config.telemetry.opentelemetry;
+
+  # The collector runs with `DynamicUser`, so it cannot read files that
+  # belong to another user. systemd copies each file into this directory and
+  # makes it readable for the collector only.
+  # https://systemd.io/CREDENTIALS/
+  credentialsDirectory = "/run/credentials/opentelemetry-collector.service";
+  credentialPath = credentialName: "${credentialsDirectory}/${credentialName}";
+
+  withoutUnsetFiles = filterAttrs (_: file: file != null);
+
+  # credential name -> file on the host
+  exporterCredentials =
+    exporterName: tls:
+    withoutUnsetFiles {
+      "exporter-${exporterName}-certificate-authority" = tls.certificateAuthorityFile;
+      "exporter-${exporterName}-certificate" = tls.certificateFile;
+      "exporter-${exporterName}-key" = tls.keyFile;
+    };
+  receiverCredentials = withoutUnsetFiles {
+    "receiver-certificate" = cfg.receiver.tls.certificateFile;
+    "receiver-key" = cfg.receiver.tls.keyFile;
+    "receiver-client-certificate-authority" = cfg.receiver.tls.clientCertificateAuthorityFile;
+  };
+  credentials =
+    optionalAttrs cfg.receiver.tls.enable receiverCredentials
+    // concatMapAttrs (
+      exporterName: exporter:
+      optionalAttrs exporter.tls.enable (exporterCredentials exporterName exporter.tls)
+    ) cfg.exporter.endpoints;
+
+  # collector setting -> credential path, only for the files that are set
+  credentialSettings =
+    settingToCredentialName: availableCredentials:
+    mapAttrs (_: credentialPath) (
+      filterAttrs (_: credentialName: availableCredentials ? ${credentialName}) settingToCredentialName
+    );
+
+  exporterTlsSettings =
+    exporterName: tls:
+    if tls.enable then
+      credentialSettings {
+        ca_file = "exporter-${exporterName}-certificate-authority";
+        cert_file = "exporter-${exporterName}-certificate";
+        key_file = "exporter-${exporterName}-key";
+      } (exporterCredentials exporterName tls)
+    else
+      { insecure = mkDefault true; };
+
+  receiverTlsSettings = credentialSettings {
+    cert_file = "receiver-certificate";
+    key_file = "receiver-key";
+    client_ca_file = "receiver-client-certificate-authority";
+  } receiverCredentials;
+
+  tlsFileOption =
+    description:
+    mkOption {
+      type = nullOr path;
+      default = null;
+      inherit description;
+    };
+
+  exporterEndpoint = submodule {
+    options = {
+      endpoint = mkOption {
+        type = str;
+        example = "collector.example.org:4317";
+        description = "Address of the downstream collector, as `host:port`.";
+      };
+      tls = {
+        enable = mkEnableOption "TLS for the connection to this endpoint";
+        certificateAuthorityFile = tlsFileOption ''
+          Certificate authority that signed the certificate of the downstream
+          collector, in PEM format. `null` uses the certificate authorities
+          of the system.
+        '';
+        certificateFile = tlsFileOption ''
+          Client certificate in PEM format. Set it together with `keyFile`
+          for mutual TLS: the downstream collector then checks who sends.
+        '';
+        keyFile = tlsFileOption ''
+          Private key of the client certificate in PEM format. Keep it out of
+          the Nix store.
+        '';
+      };
+    };
+  };
+
+  # The short form `"host:port"` means `{ endpoint = "host:port"; }`.
+  exporterEndpointFromAddress = address: { endpoint = address; };
+  exporterEndpointOrAddress = coercedTo str exporterEndpointFromAddress exporterEndpoint;
 in
 {
   options.telemetry.opentelemetry = {
@@ -17,18 +108,46 @@ in
       example = "0.0.0.0:4317";
       description = "endpoint to receive the opentelementry collector data from other collectors";
     };
+    receiver.tls = {
+      enable = mkEnableOption "TLS on the receiver endpoint";
+      certificateFile = tlsFileOption ''
+        Server certificate in PEM format. Required when TLS is enabled.
+      '';
+      keyFile = tlsFileOption ''
+        Private key of the server certificate in PEM format. Required when
+        TLS is enabled. Keep it out of the Nix store.
+      '';
+      clientCertificateAuthorityFile = tlsFileOption ''
+        Certificate authority in PEM format. When set, the receiver uses
+        mutual TLS: it accepts only collectors that present a client
+        certificate signed by this certificate authority.
+      '';
+    };
     exporter.endpoints = mkOption {
-      type = attrsOf str;
+      type = attrsOf exporterEndpointOrAddress;
       default = { };
-      example = {
-        primary = "100.0.0.1:4317";
-        backup = "100.0.0.2:4317";
-      };
+      example = literalExpression ''
+        {
+          primary = "100.0.0.1:4317";
+          backup = {
+            endpoint = "collector.example.org:4317";
+            tls = {
+              enable = true;
+              certificateAuthorityFile = "/run/secrets/certificate-authority.pem";
+              certificateFile = "/run/secrets/client.pem";
+              keyFile = "/run/secrets/client-key.pem";
+            };
+          };
+        }
+      '';
       description = ''
         Named OTLP/gRPC endpoints to ship telemetry to.
         Each attribute becomes a separate `otlp/<name>` exporter so the
         collector can fan out to one or more downstream collectors
         simultaneously.
+
+        A value is either the address as a string, or an attribute set with
+        `endpoint` and `tls`. The string form sends without encryption.
       '';
     };
     exporter.debug = mkOption {
@@ -198,13 +317,26 @@ in
     # ship to downstream instances
     # ---------------------------
     (mkIf (cfg.exporter.endpoints != { } && config.telemetry.enable) {
-      services.opentelemetry-collector.settings.exporters = mapAttrs' (name: endpoint: {
+      services.opentelemetry-collector.settings.exporters = mapAttrs' (name: exporter: {
         name = "otlp/${name}";
         value = {
-          endpoint = mkDefault endpoint;
-          tls.insecure = mkDefault true;
+          endpoint = mkDefault exporter.endpoint;
+          tls = exporterTlsSettings name exporter.tls;
         };
       }) cfg.exporter.endpoints;
+
+      assertions = concatLists (
+        mapAttrsToList (name: exporter: [
+          {
+            assertion = (exporter.tls.certificateFile == null) == (exporter.tls.keyFile == null);
+            message = "telemetry.opentelemetry.exporter.endpoints.${name}.tls: set certificateFile and keyFile together.";
+          }
+          {
+            assertion = exporter.tls.enable || exporterCredentials name exporter.tls == { };
+            message = "telemetry.opentelemetry.exporter.endpoints.${name}.tls: files are set, but tls.enable is false. The exporter would send without encryption.";
+          }
+        ]) cfg.exporter.endpoints
+      );
     })
     (mkIf
       (
@@ -236,6 +368,28 @@ in
     (mkIf (cfg.receiver.endpoint != null && config.telemetry.enable) {
       services.opentelemetry-collector.settings.receivers.otlp.protocols.grpc.endpoint =
         cfg.receiver.endpoint;
+    })
+    (mkIf (cfg.receiver.endpoint != null && config.telemetry.enable && cfg.receiver.tls.enable) {
+      services.opentelemetry-collector.settings.receivers.otlp.protocols.grpc.tls = receiverTlsSettings;
+    })
+    (mkIf config.telemetry.enable {
+      assertions = [
+        {
+          assertion =
+            !cfg.receiver.tls.enable
+            || (cfg.receiver.tls.certificateFile != null && cfg.receiver.tls.keyFile != null);
+          message = "telemetry.opentelemetry.receiver.tls: TLS is enabled, so set certificateFile and keyFile.";
+        }
+        {
+          assertion = cfg.receiver.tls.enable || receiverCredentials == { };
+          message = "telemetry.opentelemetry.receiver.tls: files are set, but tls.enable is false. The receiver would accept data without encryption.";
+        }
+      ];
+
+      # hand the TLS files to the collector as systemd credentials
+      systemd.services.opentelemetry-collector.serviceConfig.LoadCredential = mapAttrsToList (
+        credentialName: file: "${credentialName}:${file}"
+      ) credentials;
     })
     (mkIf (
       cfg.receiver.endpoint != null && config.telemetry.enable && config.telemetry.pipelines.logs.hasSink
